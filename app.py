@@ -654,11 +654,16 @@ def wd_step():
         if ac.get("_err"): wd_ev("Nu pot citi contul: " + ac["_err"]); return
         stt, con = ac.get("state"), ac.get("connectionStatus")
         if stt != "DEPLOYED":
-            wd_call("deploy"); WD["acts"].append((day, "deploy")); wd_ev("Contul era %s: am pornit (deploy)." % stt)
+            r = wd_call("deploy"); WD["acts"].append((day, "deploy")); wd_ev("Contul era %s: deploy -> HTTP %s %s" % (stt, r[0], "" if r[0] < 300 else str(r[1].get("message", r[1]))[:120]))
         elif con != "CONNECTED" and bad >= 240 and now - WD["last_redeploy"] > 600:
             WD["last_redeploy"] = now; WD["acts"].append((day, "redeploy"))
-            wd_call("undeploy"); time.sleep(12); wd_call("deploy"); _base.clear()
-            wd_ev("Conexiune %s de %d min: am repornit contul (undeploy + deploy)." % (con, int(bad / 60)))
+            wd_call("undeploy"); time.sleep(12)
+            for _i in range(3):
+                r = wd_call("deploy")
+                if r[0] < 300: break
+                time.sleep(15)
+            _base.clear()
+            wd_ev("Conexiune %s de %d min: undeploy + deploy -> HTTP %s %s" % (con, int(bad / 60), r[0], "" if r[0] < 300 else str(r[1].get("message", r[1]))[:120]))
         elif con == "CONNECTED":
             _base.clear(); WD["acts"].append((day, "reset")); wd_ev("Contul e CONNECTED dar fara cotatii: am resetat conexiunea interna.")
         else: wd_ev("Contul e %s / %s, astept." % (stt, con))
