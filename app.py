@@ -551,8 +551,8 @@ def mapi(method, path, body=None, extra=None):
         return e.code, j
 def account_status():
     st, j = mapi("GET", "/users/current/accounts/%s" % AID)
-    if st != 200: return {"id_end": AID[-6:], "error": (j.get("message") or "HTTP %s" % st)[:200]}
-    return {"id_end": AID[-6:], "name": j.get("name"), "login": j.get("login"), "server": j.get("server"), "state": j.get("state"), "connection": j.get("connectionStatus")}
+    if st != 200 or not isinstance(j, dict): return {"id_end": str(AID)[-6:], "error": (str((j or {}).get("message") if isinstance(j, dict) else j) or "HTTP %s" % st)[:200]}
+    return {"id_end": str(AID)[-6:], "name": j.get("name"), "login": j.get("login"), "server": j.get("server"), "state": j.get("state"), "connection": j.get("connectionStatus")}
 def account_connect(login, password, server):
     global AID
     def _mk(rel):
@@ -563,13 +563,12 @@ def account_connect(login, password, server):
     tried = []
     for rel in ("regular", None, "high"):   # regular primul: conturile "high" cer sold MetaApi si se opresc cand sunt fara credit
         st, j = _mk(rel); tried.append("%s=%s" % (rel or "implicit", st))
-        if st in (200, 201, 202) and j.get("id"): break
+        if st in (200, 201, 202) and isinstance(j, dict) and isinstance(j.get("id"), str) and len(j["id"]) >= 20: break
         if "top up" not in str(j).lower() and "reliab" not in str(j).lower(): break
-    if st not in (200, 201, 202) or not j.get("id"):
-        return st, {"error": "[v2 " + ",".join(tried) + "] " + (str(j.get("message") or j.get("error") or "HTTP %s" % st))[:300]}
-    if st not in (200, 201, 202) or not j.get("id"):
-        return st, {"error": (j.get("message") or j.get("error") or "HTTP %s" % st)[:300]}
-    AID = j["id"]; key_set("account_id", AID); _base.clear()
+    if not (st in (200, 201, 202) and isinstance(j, dict) and isinstance(j.get("id"), str) and len(j["id"]) >= 20):
+        jj = j if isinstance(j, dict) else {"message": str(j)}
+        return (st if st >= 400 else 502), {"error": "[v3 " + ",".join(tried) + "] HTTP %s: " % st + (str(jj.get("message") or jj.get("error") or jj))[:300]}
+    key_set("account_id", j["id"]); AID = j["id"]; _base.clear()
     _ACC.update(info=(0, None), pos=(0, None), deals=(0, None), err=None, ok=0)
     try: os.remove(os.path.join(DATA, "acc_last.json"))
     except Exception: pass
@@ -986,8 +985,10 @@ class H(BaseHTTPRequestHandler):
             lg, pw, sv = str(d.get("login") or "").strip(), str(d.get("password") or ""), str(d.get("server") or "").strip()
             if not (lg.isdigit() and 5 <= len(lg) <= 12) or not (1 <= len(pw) <= 100) or not (3 <= len(sv) <= 60):
                 return self.send(400, {"error": "date invalide (login numeric, parola, serverul exact din emailul FTMO)"})
-            code, out = account_connect(lg, pw, sv)
-            return self.send(code if code == 200 else 400, out)
+            try: code, out = account_connect(lg, pw, sv)
+            except Exception as e:
+                log("connect", repr(e)); code, out = 500, {"error": "Eroare server la conectare: %s" % str(e)[:200]}
+            return self.send(200 if code == 200 else 400, out)
         if u.path == "/api/ext/databento":
             if not self.authed(u, qs): return
             n = min(int(self.headers.get("Content-Length") or 0), 2048)
