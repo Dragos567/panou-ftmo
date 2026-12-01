@@ -552,17 +552,33 @@ def mapi(method, path, body=None, extra=None):
 def account_status():
     st, j = mapi("GET", "/users/current/accounts/%s" % AID)
     if st != 200 or not isinstance(j, dict): return {"id_end": str(AID)[-6:], "error": (str((j or {}).get("message") if isinstance(j, dict) else j) or "HTTP %s" % st)[:200]}
-    return {"id_end": str(AID)[-6:], "name": j.get("name"), "login": j.get("login"), "server": j.get("server"), "state": j.get("state"), "connection": j.get("connectionStatus")}
+    return {"connect": dict(CONN), "id_end": str(AID)[-6:], "name": j.get("name"), "login": j.get("login"), "server": j.get("server"), "state": j.get("state"), "connection": j.get("connectionStatus")}
+CONN = {"state": "idle", "msg": ""}
+def account_connect_bg(login, password, server):
+    if CONN["state"] == "pending": return
+    CONN.update(state="pending", msg="Se trimit datele la MetaApi…")
+    def run():
+        try:
+            code, out = account_connect(login, password, server)
+            CONN.update(state="ok" if code == 200 else "error", msg=out.get("error") or "Conectat la MetaApi.")
+        except Exception as e:
+            log("connect", repr(e)); CONN.update(state="error", msg="Eroare server: %s" % str(e)[:200])
+    threading.Thread(target=run, daemon=True).start()
 def account_connect(login, password, server):
     global AID
     def _mk(rel):
         body = {"name": "Altrix-FTMO-" + time.strftime("%m%d%H%M"), "type": "cloud-g2", "login": login, "password": password,
                 "server": server, "platform": "mt5", "magic": 0, "application": "MetaApi"}
         if rel: body["reliability"] = rel
-        return mapi("POST", "/users/current/accounts", body, {"transaction-id": secrets.token_hex(16)})
+        tid = hashlib.md5(("%s|%s|%s|%s" % (login, server, rel, time.strftime("%Y%m%d%H"))).encode()).hexdigest()   # acelasi id la reincercare: MetaApi continua validarea
+        return mapi("POST", "/users/current/accounts", body, {"transaction-id": tid})
     tried = []
     for rel in ("regular", None, "high"):   # regular primul: conturile "high" cer sold MetaApi si se opresc cand sunt fara credit
-        st, j = _mk(rel); tried.append("%s=%s" % (rel or "implicit", st))
+        st, j = _mk(rel)
+        for _w in range(14):    # 202 = MetaApi inca valideaza datele la broker; reincercam cu acelasi transaction-id
+            if st != 202 or "progress" not in str(j).lower(): break
+            CONN["msg"] = "MetaApi valideaza conexiunea la broker (%ds)…" % (_w * 20 + 20); time.sleep(20); st, j = _mk(rel)
+        tried.append("%s=%s" % (rel or "implicit", st))
         if st in (200, 201, 202) and isinstance(j, dict) and isinstance(j.get("id"), str) and len(j["id"]) >= 20: break
         if "top up" not in str(j).lower() and "reliab" not in str(j).lower(): break
     if not (st in (200, 201, 202) and isinstance(j, dict) and isinstance(j.get("id"), str) and len(j["id"]) >= 20):
@@ -985,10 +1001,8 @@ class H(BaseHTTPRequestHandler):
             lg, pw, sv = str(d.get("login") or "").strip(), str(d.get("password") or ""), str(d.get("server") or "").strip()
             if not (lg.isdigit() and 5 <= len(lg) <= 12) or not (1 <= len(pw) <= 100) or not (3 <= len(sv) <= 60):
                 return self.send(400, {"error": "date invalide (login numeric, parola, serverul exact din emailul FTMO)"})
-            try: code, out = account_connect(lg, pw, sv)
-            except Exception as e:
-                log("connect", repr(e)); code, out = 500, {"error": "Eroare server la conectare: %s" % str(e)[:200]}
-            return self.send(200 if code == 200 else 400, out)
+            account_connect_bg(lg, pw, sv)
+            return self.send(200, {"started": True})
         if u.path == "/api/ext/databento":
             if not self.authed(u, qs): return
             n = min(int(self.headers.get("Content-Length") or 0), 2048)
