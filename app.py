@@ -695,7 +695,11 @@ def wd_step():
     day = time.strftime("%Y%m%d"); WD["acts"] = [x for x in WD["acts"] if x[0] == day]
     if bad >= 90 and len(WD["acts"]) < 10 and now - WD.get("last_act", 0) > 120:
         WD["last_act"] = now; ac = wd_acc()
-        if ac.get("_err"): wd_ev("Nu pot citi contul: " + ac["_err"]); return
+        if ac.get("_err"):
+            _alt = acc_pick_connected()
+            if _alt:
+                acc_switch(_alt); WD["acts"].append((day, "switch")); wd_ev("Contul curent nu mai exista/raspunde (%s); am trecut pe contul conectat ...%s." % (ac["_err"][:60], _alt[-6:])); return
+            wd_ev("Nu pot citi contul: " + ac["_err"]); return
         stt, con = ac.get("state"), ac.get("connectionStatus")
         if con != "CONNECTED":
             _alt = acc_pick_connected(ac.get("login"), ac.get("server"))
