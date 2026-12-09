@@ -553,6 +553,28 @@ def account_status():
     st, j = mapi("GET", "/users/current/accounts/%s" % AID)
     if st != 200 or not isinstance(j, dict): return {"id_end": str(AID)[-6:], "error": (str((j or {}).get("message") if isinstance(j, dict) else j) or "HTTP %s" % st)[:200]}
     return {"connect": dict(CONN), "id_end": str(AID)[-6:], "name": j.get("name"), "login": j.get("login"), "server": j.get("server"), "state": j.get("state"), "connection": j.get("connectionStatus")}
+
+def acc_list():
+    st, j = mapi("GET", "/users/current/accounts?limit=100")
+    if st != 200: return []
+    if isinstance(j, dict): j = j.get("items") or j.get("accounts") or []
+    return [x for x in j if isinstance(x, dict) and isinstance(x.get("_id") or x.get("id"), str)]
+def acc_switch(new_id):
+    global AID
+    key_set("account_id", new_id); AID = new_id; _base.clear()
+    _ACC.update(info=(0, None), pos=(0, None), deals=(0, None), err=None, ok=0)
+    try: os.remove(os.path.join(DATA, "acc_last.json"))
+    except Exception: pass
+def acc_pick_connected(login=None, server=None):
+    best = None
+    for x in acc_list():
+        xid = x.get("_id") or x.get("id")
+        if xid == AID or x.get("connectionStatus") != "CONNECTED" or x.get("state") != "DEPLOYED": continue
+        if login and str(x.get("login")) != str(login): continue
+        if server and x.get("server") != server: continue
+        if not str(x.get("name", "")).startswith("Altrix-FTMO"): continue
+        best = xid; break
+    return best
 CONN = {"state": "idle", "msg": ""}
 def account_connect_bg(login, password, server):
     if CONN["state"] == "pending": return
@@ -572,6 +594,13 @@ def account_connect(login, password, server):
         if rel: body["reliability"] = rel
         tid = hashlib.md5(("%s|%s|%s|%s" % (login, server, rel, time.strftime("%Y%m%d%H"))).encode()).hexdigest()   # acelasi id la reincercare: MetaApi continua validarea
         return mapi("POST", "/users/current/accounts", body, {"transaction-id": tid})
+    try:
+        _ex = acc_pick_connected(login, server)
+        if _ex or any((x.get("_id") or x.get("id")) == AID and str(x.get("login")) == str(login) and x.get("server") == server and x.get("connectionStatus") == "CONNECTED" for x in acc_list()):
+            if _ex: acc_switch(_ex)
+            CONN["msg"] = "Contul exista deja in MetaApi si e conectat: l-am refolosit."
+            return 200, {"saved": True, "reused": True, "id_end": str(AID)[-6:]}
+    except Exception as e: log("reuse", repr(e))
     tried = []
     for rel in ("regular", None, "high"):   # regular primul: conturile "high" cer sold MetaApi si se opresc cand sunt fara credit
         st, j = _mk(rel)
@@ -668,6 +697,10 @@ def wd_step():
         WD["last_act"] = now; ac = wd_acc()
         if ac.get("_err"): wd_ev("Nu pot citi contul: " + ac["_err"]); return
         stt, con = ac.get("state"), ac.get("connectionStatus")
+        if con != "CONNECTED":
+            _alt = acc_pick_connected(ac.get("login"), ac.get("server"))
+            if _alt:
+                acc_switch(_alt); WD["acts"].append((day, "switch")); wd_ev("Contul curent era %s/%s; am trecut pe contul conectat ...%s." % (stt, con, _alt[-6:])); return
         if stt != "DEPLOYED":
             r = wd_call("deploy"); WD["acts"].append((day, "deploy")); wd_ev("Contul era %s: deploy -> HTTP %s %s" % (stt, r[0], "" if r[0] < 300 else str(r[1].get("message", r[1]))[:120]))
         elif con != "CONNECTED" and bad >= 240 and now - WD["last_redeploy"] > 600:
